@@ -4,6 +4,26 @@ All notable changes to RetroBridge are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Export now builds `.m3u` playlists from every disc already present on the
+  card, not only the discs copied by the current run. Incremental exports no
+  longer leave a missing or incomplete playlist behind.
+- `.m3u` generation is now enabled for GameCube, PS2 and Wii, whose multi-disc
+  games were silently skipped because only PSX/Saturn/Dreamcast had the flag.
+- Export refuses a staging directory located inside the target, so the staging
+  purge can never delete files from the SD card.
+- Export now reports a clear error when `chdman` or `dolphin-tool` is missing
+  instead of copying an archive under a `.chd` / `.rvz` name (a file that looked
+  exported but was unusable on the card).
+- Export tests no longer depend on converters installed on the host, and the CI
+  workflow uses the current `actions/checkout` and `actions/setup-python`.
+- System directories are canonicalised (`genesis` → `megadrive`), and a
+  regression test guarantees a Mega Drive game is only written to the
+  profile's `megadrive` directory.
+
 ## [2.0.0] — 2026-11-22
 
 ### Added

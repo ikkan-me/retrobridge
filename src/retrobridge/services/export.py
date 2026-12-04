@@ -435,8 +435,8 @@ def export_to_target(
                                 _copy_with_progress(extracted, dest, on_bytes)
                         elif rule in ("chd", "rvz"):
                             tool = "chdman" if rule == "chd" else "dolphin-tool"
-                            if src.suffix.lower() == f".{rule}" or not shutil.which(tool):
-                                # Already converted, or tool missing: plain copy.
+                            if src.suffix.lower() == f".{rule}":
+                                # Already in the target format: plain copy.
                                 emit({"event": "phase", "phase": "copy"})
                                 _copy_with_progress(src, dest, on_bytes)
                             else:
@@ -458,6 +458,15 @@ def export_to_target(
                                     # format (e.g. .rvz in the GameCube pack).
                                     emit({"event": "phase", "phase": "copy"})
                                     _copy_with_progress(work_src, dest, on_bytes)
+                                elif not shutil.which(tool):
+                                    # Never copy an archive or a raw image under
+                                    # a .chd/.rvz name: it would look exported
+                                    # while being unusable on the card.
+                                    errors.append(
+                                        f"Cannot export {game['title']}: {tool} is not installed, "
+                                        f"so it cannot be converted to .{rule}."
+                                    )
+                                    continue
                                 else:
                                     emit({"event": "phase", "phase": "convert"})
                                     tmp_out = staging_dir / (src.stem + f".{rule}")

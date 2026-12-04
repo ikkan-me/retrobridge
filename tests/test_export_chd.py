@@ -131,8 +131,19 @@ def _export_fixture(tmp_path: Path) -> tuple[Config, str]:
     return cfg, str(db_path)
 
 
+def _pretend_tools_installed(monkeypatch) -> None:
+    """Expose fake converters regardless of what the host has installed.
+
+    CI runners do not ship ``chdman`` or ``dolphin-tool``. Conversion tests must
+    declare the tool available, otherwise export reports it missing and never
+    calls the monkeypatched converter.
+    """
+    monkeypatch.setattr(export_module.shutil, "which", lambda tool: f"/usr/bin/{tool}")
+
+
 def test_export_converts_the_cue_with_its_tracks(tmp_path: Path, monkeypatch):
     cfg, db_path = _export_fixture(tmp_path)
+    _pretend_tools_installed(monkeypatch)
     seen: dict = {}
 
     def fake_convert_to_chd(source: Path, output: Path, is_dvd: bool = False) -> Path:
@@ -151,6 +162,18 @@ def test_export_converts_the_cue_with_its_tracks(tmp_path: Path, monkeypatch):
     assert seen["source"].name == "Vagrant Story (USA).cue"
     assert seen["bin_exists"] is True
     assert (tmp_path / "sd" / "ROMs" / "psx" / "Vagrant Story (USA).chd").is_file()
+
+
+def test_export_reports_missing_converter_instead_of_copying_the_archive(tmp_path: Path, monkeypatch):
+    cfg, db_path = _export_fixture(tmp_path)
+    monkeypatch.setattr(export_module.shutil, "which", lambda tool: None)
+
+    result = export_module.export_to_target("sd", system="psx", config=cfg, db_path=db_path)
+
+    assert result["exported"] == 0
+    assert any("chdman" in err and "not installed" in err for err in result["errors"])
+    # No fake .chd containing the zip bytes.
+    assert not (tmp_path / "sd" / "ROMs" / "psx" / "Vagrant Story (USA).chd").exists()
 
 
 def _gamecube_fixture(tmp_path: Path) -> tuple[Config, str]:
@@ -210,6 +233,7 @@ def test_export_gamecube_rvz_zip_copies_without_reconversion(tmp_path: Path, mon
 
 def test_export_cleans_up_staging(tmp_path: Path, monkeypatch):
     cfg, db_path = _export_fixture(tmp_path)
+    _pretend_tools_installed(monkeypatch)
     staging = tmp_path / "staging"
     monkeypatch.setattr(export_module, "get_staging_dir", lambda custom_path=None: _mkdir(staging))
     monkeypatch.setattr(
@@ -321,6 +345,7 @@ def test_export_ignores_metadata_files_on_the_card(tmp_path: Path):
 
 def test_export_emits_progress_events_during_conversion(tmp_path: Path, monkeypatch):
     cfg, db_path = _export_fixture(tmp_path)
+    _pretend_tools_installed(monkeypatch)
     events: list[dict] = []
     monkeypatch.setattr(
         export_module,
@@ -380,6 +405,7 @@ def test_staging_defaults_to_data_dir_not_tmp(tmp_path: Path):
 
 def test_export_converts_inside_the_configured_staging(tmp_path: Path, monkeypatch):
     cfg, db_path = _export_fixture(tmp_path)
+    _pretend_tools_installed(monkeypatch)
     monkeypatch.setattr(
         export_module, "convert_to_chd", lambda source, output, is_dvd=False: _write(output)
     )
@@ -393,6 +419,7 @@ def test_export_converts_inside_the_configured_staging(tmp_path: Path, monkeypat
 
 def test_partial_conversion_output_is_removed_from_staging(tmp_path: Path, monkeypatch):
     cfg, db_path = _export_fixture(tmp_path)
+    _pretend_tools_installed(monkeypatch)
 
     def failing_convert(source, output, is_dvd=False):
         # chdman leaves a partial file behind, then fails.
@@ -411,6 +438,7 @@ def test_partial_conversion_output_is_removed_from_staging(tmp_path: Path, monke
 
 def test_insufficient_staging_space_is_reported_before_converting(tmp_path: Path, monkeypatch):
     cfg, db_path = _export_fixture(tmp_path)
+    _pretend_tools_installed(monkeypatch)
     monkeypatch.setattr(export_module, "_staging_needed", lambda src: 10 ** 15)
     called = []
     monkeypatch.setattr(
@@ -443,6 +471,7 @@ def test_tool_output_is_summarized(tmp_path: Path):
 
 def test_export_purges_stale_staging_at_start(tmp_path: Path, monkeypatch):
     cfg, db_path = _export_fixture(tmp_path)
+    _pretend_tools_installed(monkeypatch)
     staging = tmp_path / "staging"
     staging.mkdir()
     # Leftovers from a killed run: a partial chd and an unpack directory.
