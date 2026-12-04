@@ -189,6 +189,7 @@ Replayable configuration wizard:
 
 **Export**
 - **`retrobridge tools prepare-export <target> [--system X] [--tier N] [--dry-run]`**: converts files to the export format in the staging directory without writing to the card.
+- **`retrobridge tools check [--target sd] [--system X] [--verify] [--json]`**: read-only audit of a card. Compares it with the export history, reports missing or unrecorded files, leftover copies and broken `.m3u` playlists, and can deep-verify `.chd` / `.rvz` / `.zip` files with `chdman`, `dolphin-tool` and `unzip`.
 - **`retrobridge tools profiles`**: lists available frontend profiles (`esde`, `knulli`).
 
 **BIOS and database**

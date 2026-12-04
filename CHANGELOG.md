@@ -6,6 +6,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `retrobridge tools check [--target sd] [--system X] [--verify] [--json]`:
+  read-only inspection of an export target. It compares the card with the
+  export history, flags missing, unrecorded or size-mismatched files, leftover
+  copies and broken `.m3u` playlists, and can deep-verify `.chd` / `.rvz` /
+  `.zip` files with `chdman`, `dolphin-tool` and `unzip`.
+
 ### Fixed
 
 - Export now builds `.m3u` playlists from every disc already present on the
@@ -20,6 +28,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
   exported but was unusable on the card).
 - Export tests no longer depend on converters installed on the host, and the CI
   workflow uses the current `actions/checkout` and `actions/setup-python`.
+- `tools start` / `tools stop` detect the real Transmission user unit
+  (`transmission-daemon.service` on Debian/Ubuntu, `transmission.service`
+  elsewhere) instead of assuming one name. `tools stop` now stops Transmission
+  without disabling it at boot, and queues the stop with `--no-block` so a slow
+  torrent flush no longer times out the CLI.
 - System directories are canonicalised (`genesis` → `megadrive`), and a
   regression test guarantees a Mega Drive game is only written to the
   profile's `megadrive` directory.

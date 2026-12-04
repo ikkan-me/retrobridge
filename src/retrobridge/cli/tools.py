@@ -21,6 +21,7 @@ from retrobridge.cli.formatting import format_size
 from retrobridge.profiles.loader import list_profiles, load_profile
 from retrobridge.adapters.transmission import TransmissionClient
 from retrobridge.services.export import prepare_export
+from retrobridge.services.check import CheckError, check_target
 from retrobridge.config import load_config
 
 
@@ -199,20 +200,193 @@ def tools_bios():
         console.print("  • Project: [cyan]https://github.com/Abdess/retrobios[/cyan]")
 
 
-def _unit_available(unit: str) -> bool:
-    """Whether a systemd user unit is known (without running systemctl)."""
+@app.command("check")
+def tools_check(
+    target: Optional[str] = typer.Option(None, "--target", "-t", help="Target name from config.toml"),
+    system: Optional[str] = typer.Option(None, "--system", "-s", help="Only check one system"),
+    verify: bool = typer.Option(False, "--verify", help="Deep-verify CHD/RVZ/ZIP files"),
+    as_json: bool = typer.Option(False, "--json", help="Raw JSON output"),
+    db_path: Optional[str] = typer.Option(None, "--db", help="Alternative path to the database"),
+):
+    """Inspect a target card: inventory, export history and integrity (read-only)."""
+    status = None
+    progress = None
+    if verify and not as_json and console.is_terminal:
+        status = console.status("[dim]Verifying…[/dim]")
+        status.start()
+
+        def progress(done: int, total: int, path: str) -> None:
+            status.update(f"[dim]Verifying {done}/{total}: {escape(path)}[/dim]")
+
+    try:
+        result = check_target(
+            target_name=target,
+            system=system,
+            verify=verify,
+            db_path=db_path,
+            progress=progress,
+        )
+    except CheckError as exc:
+        if as_json:
+            typer.echo(json.dumps({"error": str(exc)}, ensure_ascii=False))
+        else:
+            console.print(f"[bold red]Error:[/bold red] {escape(str(exc))}")
+        raise typer.Exit(code=2)
+    except Exception as exc:
+        if as_json:
+            typer.echo(json.dumps({"error": str(exc)}, ensure_ascii=False))
+        else:
+            console.print(f"[bold red]Error while checking the card:[/bold red] {escape(str(exc))}")
+        raise typer.Exit(code=1)
+    finally:
+        if status is not None:
+            status.stop()
+
+    if as_json:
+        typer.echo(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
+        if not result.ok:
+            raise typer.Exit(code=1)
+        return
+
+    console.print(
+        f"[bold]Target:[/bold] {escape(result.target)} — {escape(result.mount_path)}"
+    )
+    console.print(f"  • Profile: {escape(result.profile)}")
+    console.print(f"  • Card ID: {escape(result.target_uuid or 'unknown')}")
+    console.print(
+        f"  • Export history: {'available' if result.db_available else 'unavailable'}"
+    )
+
+    table = Table(title="Card contents")
+    table.add_column("System")
+    table.add_column("Files", justify="right")
+    table.add_column("Size", justify="right")
+    table.add_column("Missing", justify="right")
+    table.add_column("Extra", justify="right")
+    table.add_column("Mismatch", justify="right")
+    table.add_column("Corrupt", justify="right")
+    shown = 0
+    for name, info in sorted(result.systems.items()):
+        if not (
+            info["files"]
+            or info["missing"]
+            or info["extra"]
+            or info["size_mismatch"]
+            or info["corrupt"]
+        ):
+            continue
+        shown += 1
+        table.add_row(
+            name,
+            str(info["files"]),
+            format_size(info["bytes"]),
+            str(info["missing"]),
+            str(info["extra"]),
+            str(info["size_mismatch"]),
+            str(info["corrupt"]),
+        )
+    if shown:
+        console.print(table)
+    else:
+        console.print(
+            "[yellow]No game files found under the profile's ROMs directory.[/yellow]"
+        )
+
+    if result.missing:
+        console.print("[bold red]Missing (recorded, not on card):[/bold red]")
+        for item in result.missing:
+            console.print(f"  • {escape(item['path'])}")
+    if result.size_mismatch:
+        console.print("[bold red]Size mismatch:[/bold red]")
+        for item in result.size_mismatch:
+            console.print(
+                f"  • {escape(item['path'])}: expected {format_size(item['expected'])}, "
+                f"found {format_size(item['actual'])}"
+            )
+    if result.extra:
+        console.print("[bold yellow]On the card but not recorded:[/bold yellow]")
+        for item in result.extra[:10]:
+            console.print(f"  • {escape(item['path'])} ({format_size(item['size'])})")
+        if len(result.extra) > 10:
+            console.print(
+                f"  [dim]... and {len(result.extra) - 10} more "
+                "(use --json for the full list).[/dim]"
+            )
+    if result.leftovers:
+        console.print("[bold yellow]Leftover files:[/bold yellow]")
+        for item in result.leftovers:
+            console.print(
+                f"  • {escape(item['path'])} ({format_size(item['size'])}, {item['reason']})"
+            )
+    if result.m3u_missing:
+        console.print("[bold red]Broken playlists:[/bold red]")
+        for item in result.m3u_missing:
+            missing = ", ".join(escape(name) for name in item["missing"])
+            console.print(f"  • {escape(item['m3u'])}: missing {missing}")
+    if result.corrupt:
+        console.print("[bold red]Corrupt files:[/bold red]")
+        for item in result.corrupt:
+            console.print(f"  • {escape(item['path'])}: {escape(item['error'])}")
+    if result.skipped_verify:
+        detail = ", ".join(
+            f"{suffix}: {count}" for suffix, count in sorted(result.skipped_verify.items())
+        )
+        console.print(f"[dim]Skipped verification ({detail}).[/dim]")
+    for warning in result.warnings:
+        console.print(f"[yellow]! {escape(warning)}[/yellow]")
+    for error in result.errors:
+        console.print(f"[bold red]! {escape(error)}[/bold red]")
+
+    if result.ok:
+        if result.has_warnings:
+            console.print(
+                "[bold green]Card is consistent[/bold green] [yellow](see warnings above).[/yellow]"
+            )
+        else:
+            console.print("[bold green]Card is consistent.[/bold green]")
+    else:
+        console.print("[bold red]Problems found.[/bold red]")
+        raise typer.Exit(code=1)
+
+
+_SYNC_UNIT = "retrobridge-sync.timer"
+_TRANSMISSION_UNITS = ("transmission.service", "transmission-daemon.service")
+
+
+def _user_units() -> set:
+    """Names of the systemd user units known to this machine."""
     try:
         proc = subprocess.run(
-            ["systemctl", "--user", "list-unit-files"],
+            ["systemctl", "--user", "list-unit-files", "--no-legend"],
             capture_output=True, text=True, timeout=8, check=False,
         )
-        return proc.returncode == 0 and unit in (proc.stdout or "")
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        return set()
+    if proc.returncode != 0:
+        return set()
+    units = set()
+    for line in (proc.stdout or "").splitlines():
+        fields = line.split()
+        if fields:
+            units.add(fields[0])
+    return units
 
 
-def _run_unit_action(args: list, dry_run: bool, action: str) -> bool:
-    rc, out = _run_systemctl(args, None)
+def _transmission_unit(units: set) -> str | None:
+    """Installed Transmission user unit, if any.
+
+    Debian/Ubuntu install ``transmission-daemon.service``; other distributions
+    use ``transmission.service``. An explicit candidate list is safer than
+    grepping for "transmission", which could pick an unrelated unit.
+    """
+    for candidate in _TRANSMISSION_UNITS:
+        if candidate in units:
+            return candidate
+    return None
+
+
+def _run_unit_action(args: list, dry_run: bool, action: str, timeout: float = 30) -> bool:
+    rc, out = _run_systemctl(args, None, timeout=timeout)
     if rc != 0:
         raise RuntimeError(f"{action} failed: {(out or '').strip()}")
     return True
@@ -225,19 +399,34 @@ def tools_start(
 ):
     """Start Transmission and the RetroBridge sync timer (user systemd units)."""
     try:
-        for unit in ("retrobridge-sync.timer", "transmission.service"):
-            if not _unit_available(unit):
-                console.print(f"[yellow]Warning: systemd unit '{unit}' not found — skipping.[/yellow]")
-                continue
-            args = ["enable", "--now", unit] if unit == "retrobridge-sync.timer" else ["start", unit]
-            if dry_run:
-                console.print(f"[dim](DRY RUN) would {'enable and start' if unit == 'retrobridge-sync.timer' else 'start'} {unit}[/dim]")
-            else:
-                try:
-                    _run_unit_action(args, dry_run, f"{unit}: {args}")
-                    console.print(f"[bold green]Unit {unit} enabled and started.[/bold green]")
-                except Exception as exc:
-                    console.print(f"[yellow]Warning: {escape(str(exc))}[/yellow]")
+        units = _user_units()
+        transmission = _transmission_unit(units)
+
+        if _SYNC_UNIT not in units:
+            console.print(f"[yellow]Warning: systemd unit '{_SYNC_UNIT}' not found — skipping.[/yellow]")
+        elif dry_run:
+            console.print(f"[dim](DRY RUN) would enable and start {_SYNC_UNIT}[/dim]")
+        else:
+            try:
+                _run_unit_action(["enable", "--now", _SYNC_UNIT], dry_run, f"{_SYNC_UNIT}: enable --now")
+                console.print(f"[bold green]Unit {_SYNC_UNIT} enabled and started.[/bold green]")
+            except Exception as exc:
+                console.print(f"[yellow]Warning: {escape(str(exc))}[/yellow]")
+
+        if transmission is None:
+            console.print(
+                "[yellow]Warning: no Transmission user unit found "
+                f"({', '.join(_TRANSMISSION_UNITS)}) — skipping.[/yellow]"
+            )
+        elif dry_run:
+            console.print(f"[dim](DRY RUN) would start {transmission}[/dim]")
+        else:
+            try:
+                _run_unit_action(["start", transmission], dry_run, f"{transmission}: start")
+                console.print(f"[bold green]Unit {transmission} started.[/bold green]")
+            except Exception as exc:
+                console.print(f"[yellow]Warning: {escape(str(exc))}[/yellow]")
+
         console.print("[green]Done.[/green]")
     except Exception as e:
         if as_json:
@@ -254,18 +443,44 @@ def tools_stop(
 ):
     """Stop Transmission and disable the RetroBridge sync timer (user systemd units)."""
     try:
-        for unit in ("retrobridge-sync.timer", "transmission.service"):
-            if not _unit_available(unit):
-                console.print(f"[yellow]Warning: systemd unit '{unit}' not found — skipping.[/yellow]")
-                continue
-            if dry_run:
-                console.print(f"[dim](DRY RUN) would stop and disable {unit}[/dim]")
-            else:
-                try:
-                    _run_unit_action(["disable", "--now", unit], dry_run, f"{unit}: disable --now")
-                    console.print(f"[bold green]Unit {unit} stopped and disabled.[/bold green]")
-                except Exception as exc:
-                    console.print(f"[yellow]Warning: {escape(str(exc))}[/yellow]")
+        units = _user_units()
+        transmission = _transmission_unit(units)
+
+        if _SYNC_UNIT not in units:
+            console.print(f"[yellow]Warning: systemd unit '{_SYNC_UNIT}' not found — skipping.[/yellow]")
+        elif dry_run:
+            console.print(f"[dim](DRY RUN) would disable {_SYNC_UNIT} and request its stop[/dim]")
+        else:
+            try:
+                _run_unit_action(
+                    ["--no-block", "disable", "--now", _SYNC_UNIT],
+                    dry_run,
+                    f"{_SYNC_UNIT}: disable --now",
+                    timeout=15,
+                )
+                console.print(f"[bold green]Unit {_SYNC_UNIT} disabled; stop requested.[/bold green]")
+            except Exception as exc:
+                console.print(f"[yellow]Warning: {escape(str(exc))}[/yellow]")
+
+        if transmission is None:
+            console.print(
+                "[yellow]Warning: no Transmission user unit found "
+                f"({', '.join(_TRANSMISSION_UNITS)}) — skipping.[/yellow]"
+            )
+        elif dry_run:
+            console.print(f"[dim](DRY RUN) would request stop for {transmission}[/dim]")
+        else:
+            try:
+                _run_unit_action(
+                    ["--no-block", "stop", transmission],
+                    dry_run,
+                    f"{transmission}: stop",
+                    timeout=15,
+                )
+                console.print(f"[bold green]Unit {transmission}: stop requested.[/bold green]")
+            except Exception as exc:
+                console.print(f"[yellow]Warning: {escape(str(exc))}[/yellow]")
+
         console.print("[green]Done.[/green]")
     except Exception as e:
         if as_json:

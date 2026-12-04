@@ -753,6 +753,60 @@ def test_tools_torrent_actions_dry_run_json():
         assert data["torrent_id"] == 42
 
 
+def test_tools_stop_detects_transmission_daemon_and_only_stops_it(monkeypatch):
+    from retrobridge.cli import tools as tools_cli
+
+    calls: list[list] = []
+    monkeypatch.setattr(
+        tools_cli,
+        "_user_units",
+        lambda: {"retrobridge-sync.timer", "transmission-daemon.service"},
+    )
+    monkeypatch.setattr(
+        tools_cli,
+        "_run_unit_action",
+        lambda args, dry_run, action, timeout=30: calls.append(args) or True,
+    )
+
+    result = runner.invoke(app, ["tools", "stop"])
+
+    assert result.exit_code == 0, result.output
+    assert ["--no-block", "disable", "--now", "retrobridge-sync.timer"] in calls
+    assert ["--no-block", "stop", "transmission-daemon.service"] in calls
+    # Stopping Transmission must not disable it at boot.
+    assert not any("disable" in call and "transmission-daemon.service" in call for call in calls)
+
+
+def test_tools_start_detects_transmission_daemon(monkeypatch):
+    from retrobridge.cli import tools as tools_cli
+
+    calls: list[list] = []
+    monkeypatch.setattr(
+        tools_cli,
+        "_user_units",
+        lambda: {"retrobridge-sync.timer", "transmission-daemon.service"},
+    )
+    monkeypatch.setattr(
+        tools_cli,
+        "_run_unit_action",
+        lambda args, dry_run, action, timeout=30: calls.append(args) or True,
+    )
+
+    result = runner.invoke(app, ["tools", "start"])
+
+    assert result.exit_code == 0, result.output
+    assert ["enable", "--now", "retrobridge-sync.timer"] in calls
+    assert ["start", "transmission-daemon.service"] in calls
+
+
+def test_transmission_unit_prefers_explicit_names():
+    from retrobridge.cli.tools import _transmission_unit
+
+    assert _transmission_unit({"transmission.service", "transmission-daemon.service"}) == "transmission.service"
+    assert _transmission_unit({"transmission-daemon.service"}) == "transmission-daemon.service"
+    assert _transmission_unit({"transmission-gtk.service"}) is None
+
+
 def test_backup_db(tmp_path: Path):
     db_file = tmp_path / "test_backup.db"
     init_db(str(db_file))

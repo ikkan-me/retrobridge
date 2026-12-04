@@ -87,6 +87,7 @@ WantedBy=timers.target
 def _run_systemctl(
     args: list[str],
     runner: Optional[Callable[[list[str]], tuple[int, str]]] = None,
+    timeout: float = 8,
 ) -> tuple[int, str]:
     if runner is not None:
         return runner(args)
@@ -97,7 +98,7 @@ def _run_systemctl(
             ["systemctl", "--user", *args],
             capture_output=True,
             text=True,
-            timeout=8,
+            timeout=timeout,
             check=False,
         )
         output = (proc.stdout or proc.stderr or "").strip()
