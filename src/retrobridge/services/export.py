@@ -71,6 +71,23 @@ def _staging_root(cfg: Config) -> Path:
     return Path(cfg.paths.data_dir) / "staging"
 
 
+def _system_subdir(profile, system: str) -> str:
+    """Target sub-directory for a system, canonicalising aliases.
+
+    ``genesis`` and ``megadrive`` are the same console: a game stored under an
+    old alias must land in the profile's ``megadrive`` directory, never in a
+    second ``genesis`` tree.
+    """
+    sys_prof = profile.get_system(system)
+    if sys_prof:
+        return sys_prof.dir
+    canonical = normalize_system(system).lower()
+    sys_prof = profile.get_system(canonical)
+    if sys_prof:
+        return sys_prof.dir
+    return canonical or system
+
+
 def _staging_needed(src: Path) -> int:
     """Rough bytes the staging directory must hold for this source."""
     try:
@@ -176,6 +193,17 @@ def export_to_target(
     profile = load_profile(target_cfg.profile)
     staging_dir = get_staging_dir(_staging_root(cfg))
 
+    # Safety: `_purge_staging` deletes leftovers. It must never run on the card.
+    try:
+        staging_on_target = staging_dir.resolve().is_relative_to(mount_path.resolve())
+    except (OSError, ValueError, RuntimeError):
+        staging_on_target = False
+    if staging_on_target:
+        raise ExportError(
+            f"Staging directory '{staging_dir}' is inside target '{target_name}'. "
+            "Set [paths] staging_dir to a local disk so export never touches the card."
+        )
+
     allowed_systems = get_tier_systems(tier) if tier else None
 
     def emit(event: Dict[str, Any]) -> None:
@@ -210,6 +238,7 @@ def export_to_target(
     present_games: Dict[int, Dict[str, Any]] = {}
     waiting_games: Dict[int, Dict[str, Any]] = {}
     known_stems: Dict[str, set] = defaultdict(set)
+    disc_entries: List[Dict[str, Any]] = []
     skipped_files = 0
 
     with file_lock(cfg.paths.data_dir):
@@ -240,7 +269,7 @@ def export_to_target(
                     continue
 
                 sys_prof = profile.get_system(sys_k)
-                sys_sub = sys_prof.dir if sys_prof else sys_k
+                sys_sub = _system_subdir(profile, sys_k)
                 file_name = Path(file_rel).name
 
                 if state == "downloading":
@@ -268,6 +297,13 @@ def export_to_target(
 
                 dest_dir = mount_path / profile.roms_subpath / sys_sub
                 expected = dest_dir / (Path(file_rel).stem + target_ext)
+
+                # Remember every multi-disc file a game expects on the card,
+                # whether already present or about to be copied. The .m3u is
+                # built later from what actually exists, so an incremental
+                # export still gets a complete playlist.
+                if sys_prof and sys_prof.multidisc_m3u and extract_disc_number(expected.name):
+                    disc_entries.append({"dest": expected, "dest_dir": dest_dir})
 
                 recorded = cur.execute(
                     "SELECT file_size, exported_file FROM export_files "
@@ -455,11 +491,6 @@ def export_to_target(
                         exported_count += 1
                         written_bytes += final_size
 
-                        # Multi-disc tracking
-                        if sys_prof and sys_prof.multidisc_m3u and extract_disc_number(dest.name):
-                            bname = get_disc_family(dest.stem)
-                            multidisc_tracker[dest_dir][bname].append(dest.name)
-
                     except Exception as e:
                         errors.append(f"Error exporting {game['title']}: {e}")
                     finally:
@@ -467,20 +498,39 @@ def export_to_target(
 
                 emit({"event": "game_done", "index": index})
 
-            # 5. Generate .m3u files on target
+            # 5. Generate .m3u files on target from every disc actually present,
+            # including discs exported by an earlier run (incremental export).
             if not dry_run:
+                for entry in disc_entries:
+                    dest = entry["dest"]
+                    if not dest.is_file():
+                        continue
+                    bname = get_disc_family(dest.stem)
+                    disc_files = multidisc_tracker[entry["dest_dir"]][bname]
+                    if dest.name not in disc_files:
+                        disc_files.append(dest.name)
+
                 for target_dir, bases in multidisc_tracker.items():
                     for bname, disc_files in bases.items():
-                        if len(disc_files) > 1:
-                            m3u_path = target_dir / f"{bname}.m3u"
-                            m3u_content = generate_m3u_content(disc_files)
+                        if len(disc_files) < 2:
+                            continue
+                        m3u_path = target_dir / f"{bname}.m3u"
+                        m3u_content = generate_m3u_content(disc_files)
+                        try:
+                            unchanged = (
+                                m3u_path.is_file()
+                                and m3u_path.read_text(encoding="utf-8") == m3u_content
+                            )
+                        except OSError:
+                            unchanged = False
+                        if not unchanged:
                             m3u_path.write_text(m3u_content, encoding="utf-8")
 
             # 6. Files on the card that match no game of the collection.
             unmanaged: List[Dict[str, Any]] = []
             for sys_k, stems in known_stems.items():
                 sys_prof = profile.get_system(sys_k)
-                sys_sub = sys_prof.dir if sys_prof else sys_k
+                sys_sub = _system_subdir(profile, sys_k)
                 scan_dir = mount_path / profile.roms_subpath / sys_sub
                 if not scan_dir.is_dir():
                     continue
@@ -580,7 +630,7 @@ def prepare_export(
 
                 file_rel = g["file_path"] or g["file_name"] or ""
                 sys_prof = profile.get_system(sys_k)
-                sys_subfolder = sys_prof.dir if sys_prof else sys_k
+                sys_subfolder = _system_subdir(profile, sys_k)
 
                 src = cfg.paths.download_dir / file_rel
                 if not src.exists():

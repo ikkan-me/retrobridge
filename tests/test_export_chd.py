@@ -488,3 +488,170 @@ def test_export_cli_reports_bracketed_errors_without_markup_crash(monkeypatch):
     assert "Errors encountered" in result.stdout
     assert "/tmp/retrobridge/staging/Vagrant Story (USA).bin" in result.stdout
     assert "Weird [Hack] Game.chd" in result.stdout
+
+
+def _add_game(db_path: Path, title: str, system: str, files: list[tuple[str, bytes]]) -> None:
+    """Create one game row with one ``game_files`` row per (relative path, data)."""
+    with get_db_connection(str(db_path)) as conn:
+        conn.execute(
+            "INSERT INTO games (title, system, state, matched_file_path, matched_file_name) "
+            "VALUES (?, ?, 'downloaded', ?, ?);",
+            (title, system, files[0][0], files[0][0]),
+        )
+        game_id = conn.execute("SELECT id FROM games WHERE title = ?;", (title,)).fetchone()["id"]
+        for index, (rel, data) in enumerate(files, start=1):
+            conn.execute(
+                "INSERT INTO game_files (game_id, disc_number, file_path, file_name, file_length) "
+                "VALUES (?, ?, ?, ?, ?);",
+                (game_id, index, rel, rel, len(data)),
+            )
+        conn.commit()
+
+
+def test_export_maps_genesis_alias_to_megadrive_only(tmp_path: Path):
+    dl_dir = tmp_path / "downloads"
+    lib_dir = tmp_path / "library"
+    sd = tmp_path / "sd"
+    for directory in (dl_dir, lib_dir, sd):
+        directory.mkdir(parents=True)
+
+    rel = "Sega Genesis/Sonic The Hedgehog (USA).zip"
+    archive = dl_dir / rel
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("Sonic The Hedgehog (USA).md", b"MD" * 100)
+
+    db_path = tmp_path / "genesis.db"
+    init_db(str(db_path))
+    _add_game(db_path, "Sonic The Hedgehog", "genesis", [(rel, b"")])
+
+    cfg = Config(
+        paths=PathsConfig(download_dir=dl_dir, library_dir=lib_dir, data_dir=tmp_path),
+        targets={"sd": TargetConfig(name="sd", profile="esde", mount_path=sd, uuid="uuid")},
+    )
+
+    export_module.export_to_target("sd", config=cfg, db_path=str(db_path))
+
+    assert (sd / "ROMs" / "megadrive" / "Sonic The Hedgehog (USA).md").is_file()
+    assert not (sd / "ROMs" / "genesis").exists()
+
+
+def test_export_builds_m3u_from_discs_already_on_card(tmp_path: Path):
+    dl_dir = tmp_path / "downloads"
+    lib_dir = tmp_path / "library"
+    sd = tmp_path / "sd"
+    for directory in (dl_dir, lib_dir, sd):
+        directory.mkdir(parents=True)
+
+    disc1 = "Redump/Sony - PlayStation/Final Fantasy VII (USA) (Disc 1).chd"
+    disc2 = "Redump/Sony - PlayStation/Final Fantasy VII (USA) (Disc 2).chd"
+    for rel in (disc1, disc2):
+        path = dl_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"CHD")
+
+    # Disc 1 was exported by a previous run and is already on the card.
+    card_dir = sd / "ROMs" / "psx"
+    card_dir.mkdir(parents=True)
+    (card_dir / Path(disc1).name).write_bytes(b"CHD")
+
+    db_path = tmp_path / "m3u.db"
+    init_db(str(db_path))
+    _add_game(db_path, "Final Fantasy VII", "psx", [(disc1, b"CHD"), (disc2, b"CHD")])
+
+    cfg = Config(
+        paths=PathsConfig(download_dir=dl_dir, library_dir=lib_dir, data_dir=tmp_path),
+        targets={"sd": TargetConfig(name="sd", profile="esde", mount_path=sd, uuid="uuid")},
+    )
+
+    export_module.export_to_target("sd", config=cfg, db_path=str(db_path))
+
+    m3u = card_dir / "Final Fantasy VII (USA).m3u"
+    assert m3u.is_file()
+    lines = m3u.read_text(encoding="utf-8").splitlines()
+    assert "Final Fantasy VII (USA) (Disc 1).chd" in lines
+    assert "Final Fantasy VII (USA) (Disc 2).chd" in lines
+    assert (card_dir / Path(disc2).name).is_file()
+
+
+def test_export_never_deletes_unmanaged_files_on_card(tmp_path: Path):
+    cfg, db_path = _ux_fixture(tmp_path)
+    unmanaged = tmp_path / "sd" / "ROMs" / "nes" / "Zelda II (Europe).nes"
+    assert unmanaged.is_file()
+
+    res = export_module.export_to_target("sd", config=cfg, db_path=db_path)
+
+    assert res["counts"]["unmanaged_files"] == 1
+    assert unmanaged.is_file(), "export must never delete files it did not write"
+
+
+def test_export_refuses_staging_inside_target(tmp_path: Path):
+    dl_dir = tmp_path / "downloads"
+    lib_dir = tmp_path / "library"
+    sd = tmp_path / "sd"
+    for directory in (dl_dir, lib_dir, sd):
+        directory.mkdir(parents=True)
+    db_path = tmp_path / "staging.db"
+    init_db(str(db_path))
+
+    cfg = Config(
+        paths=PathsConfig(
+            download_dir=dl_dir,
+            library_dir=lib_dir,
+            data_dir=tmp_path,
+            staging_dir=sd / "staging",
+        ),
+        targets={"sd": TargetConfig(name="sd", profile="esde", mount_path=sd, uuid="uuid")},
+    )
+
+    with pytest.raises(export_module.ExportError):
+        export_module.export_to_target("sd", config=cfg, db_path=str(db_path))
+
+
+@pytest.mark.parametrize("system", ["ps2", "gamecube", "wii"])
+def test_profiles_enable_m3u_for_late_multidisc_systems(system: str):
+    from retrobridge.profiles.loader import load_profile
+
+    assert load_profile("esde").get_system(system).multidisc_m3u is True
+    assert load_profile("knulli").get_system(system).multidisc_m3u is True
+
+
+def test_export_generates_m3u_when_all_discs_already_present(tmp_path: Path):
+    dl_dir = tmp_path / "downloads"
+    lib_dir = tmp_path / "library"
+    sd = tmp_path / "sd"
+    for directory in (dl_dir, lib_dir, sd):
+        directory.mkdir(parents=True)
+
+    disc1 = "Redump/Sony - PlayStation 2/Metal Gear Solid 3 - Subsistence (USA) (Disc 1).chd"
+    disc2 = "Redump/Sony - PlayStation 2/Metal Gear Solid 3 - Subsistence (USA) (Disc 2).chd"
+    for rel in (disc1, disc2):
+        path = dl_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"CHD")
+
+    card_dir = sd / "ROMs" / "ps2"
+    card_dir.mkdir(parents=True)
+    for rel in (disc1, disc2):
+        (card_dir / Path(rel).name).write_bytes(b"CHD")
+
+    db_path = tmp_path / "ps2m3u.db"
+    init_db(str(db_path))
+    _add_game(db_path, "Metal Gear Solid 3 - Subsistence", "ps2",
+              [(disc1, b"CHD"), (disc2, b"CHD")])
+
+    cfg = Config(
+        paths=PathsConfig(download_dir=dl_dir, library_dir=lib_dir, data_dir=tmp_path),
+        targets={"sd": TargetConfig(name="sd", profile="esde", mount_path=sd, uuid="uuid")},
+    )
+
+    res = export_module.export_to_target("sd", config=cfg, db_path=str(db_path))
+
+    assert res["exported"] == 0  # nothing to copy: both discs already there
+    m3u = card_dir / "Metal Gear Solid 3 - Subsistence (USA).m3u"
+    assert m3u.is_file()
+    lines = m3u.read_text(encoding="utf-8").splitlines()
+    assert lines == [
+        "Metal Gear Solid 3 - Subsistence (USA) (Disc 1).chd",
+        "Metal Gear Solid 3 - Subsistence (USA) (Disc 2).chd",
+    ]

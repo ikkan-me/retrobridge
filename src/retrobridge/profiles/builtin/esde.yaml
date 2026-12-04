@@ -87,6 +87,7 @@ systems:
     extensions: [".chd", ".iso", ".gz"]
     export_format: "chd"
     target_ext: ".chd"
+    multidisc_m3u: true
   psp:
     dir: "psp"
     extensions: [".chd", ".iso", ".cso"]
@@ -97,8 +98,10 @@ systems:
     extensions: [".rvz", ".iso", ".gcm"]
     export_format: "rvz"
     target_ext: ".rvz"
+    multidisc_m3u: true
   wii:
     dir: "wii"
     extensions: [".rvz", ".iso", ".wbfs"]
     export_format: "rvz"
     target_ext: ".rvz"
+    multidisc_m3u: true

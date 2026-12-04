@@ -141,9 +141,13 @@ def convert_to_chd(source_path: Path, output_chd_path: Path, is_dvd: bool = Fals
     if not chdman:
         raise CompressionError("chdman is not installed on the system.")
 
-    cmd_type = "createdvd" if is_dvd else "createcd"
+    # `createdvd` only understands a raw DVD image; given a `.cue` it reads the
+    # cue sheet itself as data ("Data size 75 is not divisible by ..."). CD-based
+    # PS2 games (ICO, ...) ship as cue+bin, so the track list decides.
+    cue_like = source_path.suffix.lower() in {".cue", ".gdi", ".toc"}
+    cmd_type = "createdvd" if (is_dvd and not cue_like) else "createcd"
     args = [chdman, cmd_type, "-i", str(source_path), "-o", str(output_chd_path)]
-    if is_dvd:
+    if cmd_type == "createdvd":
         args.extend(["-hs", "2048"])
 
     output_chd_path.parent.mkdir(parents=True, exist_ok=True)
