@@ -1,4 +1,5 @@
 import sys
+import subprocess
 import typer
 from typing import Optional
 from rich.console import Console
@@ -7,6 +8,8 @@ from rich.table import Table
 from pathlib import Path
 import json
 import shutil
+
+from retrobridge.services.setup import _run_systemctl
 
 from retrobridge.storage.db import init_db
 from retrobridge.storage.legacy import import_legacy_db
@@ -194,6 +197,82 @@ def tools_bios():
     else:
         console.print("  • RetroBios is not installed.")
         console.print("  • Project: [cyan]https://github.com/Abdess/retrobios[/cyan]")
+
+
+def _unit_available(unit: str) -> bool:
+    """Whether a systemd user unit is known (without running systemctl)."""
+    try:
+        proc = subprocess.run(
+            ["systemctl", "--user", "list-unit-files"],
+            capture_output=True, text=True, timeout=8, check=False,
+        )
+        return proc.returncode == 0 and unit in (proc.stdout or "")
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _run_unit_action(args: list, dry_run: bool, action: str) -> bool:
+    rc, out = _run_systemctl(args, None)
+    if rc != 0:
+        raise RuntimeError(f"{action} failed: {(out or '').strip()}")
+    return True
+
+
+@app.command("start")
+def tools_start(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show the action without running it"),
+    as_json: bool = typer.Option(False, "--json", help="Raw JSON output"),
+):
+    """Start Transmission and the RetroBridge sync timer (user systemd units)."""
+    try:
+        for unit in ("retrobridge-sync.timer", "transmission.service"):
+            if not _unit_available(unit):
+                console.print(f"[yellow]Warning: systemd unit '{unit}' not found — skipping.[/yellow]")
+                continue
+            args = ["enable", "--now", unit] if unit == "retrobridge-sync.timer" else ["start", unit]
+            if dry_run:
+                console.print(f"[dim](DRY RUN) would {'enable and start' if unit == 'retrobridge-sync.timer' else 'start'} {unit}[/dim]")
+            else:
+                try:
+                    _run_unit_action(args, dry_run, f"{unit}: {args}")
+                    console.print(f"[bold green]Unit {unit} enabled and started.[/bold green]")
+                except Exception as exc:
+                    console.print(f"[yellow]Warning: {escape(str(exc))}[/yellow]")
+        console.print("[green]Done.[/green]")
+    except Exception as e:
+        if as_json:
+            typer.echo(json.dumps({"error": str(e)}, ensure_ascii=False))
+        else:
+            console.print(f"[bold red]Error starting units:[/bold red] {escape(str(e))}")
+        raise typer.Exit(code=1)
+
+
+@app.command("stop")
+def tools_stop(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show the action without running it"),
+    as_json: bool = typer.Option(False, "--json", help="Raw JSON output"),
+):
+    """Stop Transmission and disable the RetroBridge sync timer (user systemd units)."""
+    try:
+        for unit in ("retrobridge-sync.timer", "transmission.service"):
+            if not _unit_available(unit):
+                console.print(f"[yellow]Warning: systemd unit '{unit}' not found — skipping.[/yellow]")
+                continue
+            if dry_run:
+                console.print(f"[dim](DRY RUN) would stop and disable {unit}[/dim]")
+            else:
+                try:
+                    _run_unit_action(["disable", "--now", unit], dry_run, f"{unit}: disable --now")
+                    console.print(f"[bold green]Unit {unit} stopped and disabled.[/bold green]")
+                except Exception as exc:
+                    console.print(f"[yellow]Warning: {escape(str(exc))}[/yellow]")
+        console.print("[green]Done.[/green]")
+    except Exception as e:
+        if as_json:
+            typer.echo(json.dumps({"error": str(e)}, ensure_ascii=False))
+        else:
+            console.print(f"[bold red]Error stopping units:[/bold red] {escape(str(e))}")
+        raise typer.Exit(code=1)
 
 
 def _torrent_action(torrent_id: int, action: str, dry_run: bool, as_json: bool) -> None:

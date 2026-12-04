@@ -14,7 +14,7 @@ def list_games(
     download_dir: Optional[Path] = None,
 ) -> List[Dict[str, Any]]:
     query = """
-        SELECT g.id, g.title, g.system, g.state, g.is_pinned,
+        SELECT g.id, g.title, g.system, g.state,
                g.matched_file_name, g.matched_file_path,
                g.matched_torrent_id, g.matched_file_index,
                g.match_score, g.match_lang_tag,

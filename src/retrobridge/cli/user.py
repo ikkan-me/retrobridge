@@ -23,7 +23,7 @@ from retrobridge.services.setup import (
 )
 from retrobridge.storage.lock import LockError
 from retrobridge.services.removal import request_removal
-from retrobridge.services.pin import set_game_pin
+# pin/unpin functionality has been removed
 from retrobridge.services.search import search_candidates, _title_match_bonus
 from retrobridge.services.find import (
     expand_disc_candidates,
@@ -78,19 +78,19 @@ def _root(
 ) -> None:
     """RetroBridge v2 — game collection management and bridge."""
 
-# Sub-application for pack commands
-pack_app = typer.Typer(help="Game pack (torrent) management commands")
-app.add_typer(pack_app, name="pack")
+# Sub-application for torrent-add commands
+torrent_add_app = typer.Typer(help="Torrent management commands")
+app.add_typer(torrent_add_app, name="torrent-add")
 
 
-@pack_app.command("add")
-def cmd_pack_add(
+@torrent_add_app.command("add")
+def cmd_torrent_add(
     torrent_file: str = typer.Argument(..., help="Path to the .torrent file to add"),
-    keep_all: bool = typer.Option(False, "--keep-all", help="Keep all files in the pack selected"),
+    keep_all: bool = typer.Option(False, "--keep-all", help="Keep all files in the torrent selected"),
     as_json: bool = typer.Option(False, "--json", help="Raw JSON output"),
     config_path: Optional[str] = typer.Option(None, "--config", help="Path to the configuration file"),
 ):
-    """Add a paused game pack and deselect all of its files."""
+    """Add a paused torrent and deselect all of its files."""
 
     cfg = load_config(config_path)
     torrent_path = Path(torrent_file).expanduser().resolve()
@@ -133,15 +133,15 @@ def cmd_pack_add(
         typer.echo(json.dumps(res, indent=2, ensure_ascii=False))
         return
 
-    console.print(f"[bold green]Pack added (paused) with ID {torrent_id}.[/bold green]")
+    console.print(f"[bold green]Torrent added (paused) with ID {torrent_id}.[/bold green]")
     console.print(f"  • File: {torrent_path}")
     if deselected:
         console.print(f"  • Files deselected: {deselected} (no unnecessary downloads)")
-    console.print("[dim]Run 'retrobridge tools scan' to index it, then 'retrobridge add' to select games.[/dim]")
+    console.print("[dim]Run 'retrobridge tools scan' to index it, then 'retrobridge find' to add games.[/dim]")
 
 
 STEPS = [
-    ("paths", "Path and destination configuration"),
+    ("paths", "Path and destination configuration; optionally add first torrent via 'retrobridge torrent-add'"),
     ("transmission", "Transmission connection configuration (host and RPC port)"),
     ("scoring", "Scoring preferences configuration (region and languages)"),
     ("automation", "Automation (sync timer)"),
@@ -272,6 +272,12 @@ def cmd_setup(
         table.add_row("Library-Dir", status_badge(lib["status"]), f"{lib['path']} ({lib['free_gb']} GB free)")
         fs = report["paths"]["same_filesystem"]
         table.add_row("Hardlinks partition", status_badge(fs["status"]), fs["message"])
+        # Shell completion
+        sc = report.get("shell_completion", {})
+        table.add_row("Shell completion", status_badge(sc.get("status", "info")), sc.get("message", ""))
+        # RetroBios
+        rb = report.get("retrobios", {})
+        table.add_row("BIOS tool", status_badge(rb.get("status", "warn")), rb.get("message", ""))
         # Sync timer
         timer_info = report.get("timer", {})
         if timer_info.get("installed"):
@@ -361,6 +367,8 @@ def cmd_list(
 
     if not games:
         console.print("[yellow]No games found.[/yellow]")
+        console.print("[dim]No games yet? Run [cyan]retrobridge torrent-add[/cyan] "
+                      "to add a torrent pack, then [cyan]retrobridge find[/cyan] to select games.[/dim]")
         return
 
     sort_key = sort.strip().lower()
@@ -814,29 +822,7 @@ def cmd_remove(
     console.print(f"[bold green]Game marked for removal ({len(actions)} game(s)).[/bold green]")
     console.print("[dim]Local files will be cleaned up on the next 'sync', targets on the next 'export'.[/dim]")
 
-@app.command("pin")
-def cmd_pin(
-    title: str = typer.Argument(..., help="Title of the game to pin"),
-    system: Optional[str] = typer.Option(None, "--system", "-s", help="Game system"),
-    db_path: Optional[str] = typer.Option(None, "--db", help="Alternative path to the database")
-):
-    """Pin the selected game file for a game."""
-    if set_game_pin(title=title, system=system, pinned=True, db_path=db_path):
-        console.print(f"[bold green]Game '{escape(str(title))}' pinned.[/bold green]")
-    else:
-        console.print(f"[red]Game '{escape(str(title))}' not found.[/red]")
 
-@app.command("unpin")
-def cmd_unpin(
-    title: str = typer.Argument(..., help="Title of the game to unpin"),
-    system: Optional[str] = typer.Option(None, "--system", "-s", help="Game system"),
-    db_path: Optional[str] = typer.Option(None, "--db", help="Alternative path to the database")
-):
-    """Unpin the selected game file for a game."""
-    if set_game_pin(title=title, system=system, pinned=False, db_path=db_path):
-        console.print(f"[bold green]Game '{escape(str(title))}' unpinned.[/bold green]")
-    else:
-        console.print(f"[red]Game '{escape(str(title))}' not found.[/red]")
 
 @app.command("find")
 def cmd_find(
@@ -1075,7 +1061,9 @@ def cmd_search(
         return
 
     if not candidates:
-        console.print(f"[yellow]No matching file found for '{escape(str(query))}' in the packs.[/yellow]")
+        console.print(f"[yellow]No matching file found for '{escape(str(query))}' in the torrent packs.[/yellow]")
+        console.print("[dim]None? Run [cyan]retrobridge torrent-add[/cyan] to add a torrent pack, "
+                      "then [cyan]retrobridge tools scan[/cyan] to index it.[/dim]")
         return
 
     table = Table(title=f"Candidates found ({len(candidates)}) for '{query}'")

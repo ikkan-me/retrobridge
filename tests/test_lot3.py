@@ -10,7 +10,6 @@ from retrobridge.domain.multidisc import (
     get_disc_search_title,
     generate_m3u_content,
 )
-from retrobridge.services.pin import set_game_pin
 from retrobridge.services.removal import request_removal
 from retrobridge.services.sync import run_sync
 
@@ -30,24 +29,6 @@ def test_multidisc_domain():
 
     m3u = generate_m3u_content([f2, f1])
     assert m3u == f"{f1}\n{f2}\n"
-
-def test_pin_and_unpin(tmp_path: Path):
-    db_file = tmp_path / "test_pin.db"
-    init_db(str(db_file))
-
-    with get_db_connection(str(db_file)) as conn:
-        conn.execute("INSERT INTO games (title, system, state, matched_file_name) VALUES ('Chrono Trigger', 'snes', 'downloading', 'Chrono Trigger (USA).zip');")
-        conn.commit()
-
-    assert set_game_pin("Chrono Trigger", "snes", pinned=True, db_path=str(db_file)) is True
-    with get_db_connection(str(db_file)) as conn:
-        row = conn.execute("SELECT is_pinned FROM games WHERE title = 'Chrono Trigger';").fetchone()
-        assert row["is_pinned"] == 1
-
-    assert set_game_pin("Chrono Trigger", "snes", pinned=False, db_path=str(db_file)) is True
-    with get_db_connection(str(db_file)) as conn:
-        row = conn.execute("SELECT is_pinned FROM games WHERE title = 'Chrono Trigger';").fetchone()
-        assert row["is_pinned"] == 0
 
 def test_removal_and_sync_cleanup(tmp_path: Path):
     db_file = tmp_path / "test_rem.db"

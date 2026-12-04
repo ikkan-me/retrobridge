@@ -280,6 +280,17 @@ def check_environment(config: Optional[Config] = None) -> Dict[str, Any]:
                 "message": "Installed" if dolphin_path else "Optional: required for RVZ compression (dolphin-emu)"
             }
         },
+        "shell_completion": {
+            "installed": False,
+            "path": None,
+            "status": "info",
+            "message": "Not installed — run [cyan]retrobridge --install-completion[/cyan] or let setup auto-install on interactive terminals."
+        },
+        "retrobios": {
+            "path": shutil.which("retrobios") or shutil.which("RetroBios"),
+            "status": "ok" if (shutil.which("retrobios") or shutil.which("RetroBios")) else "warn",
+            "message": "Installed" if (shutil.which("retrobios") or shutil.which("RetroBios")) else "Not installed — install RetroBios and run `retrobios`."
+        },
         "timer": get_timer_status(),
         "paths": {
             "download_dir": {

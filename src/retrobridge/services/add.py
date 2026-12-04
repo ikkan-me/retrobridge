@@ -67,10 +67,10 @@ def add_game(
 
         conn.execute("""
             INSERT INTO games (
-                title, system, state, is_pinned,
+                title, system, state,
                 matched_torrent_id, matched_file_index, matched_file_path, matched_file_name,
                 match_score, match_lang_tag
-            ) VALUES (?, ?, 'downloading', 0, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, 'downloading', ?, ?, ?, ?, ?, ?)
             ON CONFLICT(title, system) DO UPDATE SET
                 matched_torrent_id = excluded.matched_torrent_id,
                 matched_file_index = excluded.matched_file_index,

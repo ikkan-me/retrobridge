@@ -16,7 +16,6 @@ CREATE TABLE IF NOT EXISTS games (
     title TEXT NOT NULL,
     system TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'downloading', -- downloading, downloaded, linked, removing
-    is_pinned INTEGER DEFAULT 0,
     matched_torrent_id INTEGER,
     matched_file_index INTEGER,
     matched_file_path TEXT,
