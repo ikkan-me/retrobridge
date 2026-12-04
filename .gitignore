@@ -28,3 +28,6 @@ htmlcov/
 
 # Fichiers de verrouillage locaux
 *.lock
+
+# Documentation personnelle
+wishs/
